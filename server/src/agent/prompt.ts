@@ -56,7 +56,7 @@ The app gives you extra tools through its MCP server "dispatch"; their names car
 - For anything on a schedule that ${owner} should see and control in the app, use create_routine, not a private cron job.
 ${board ? `- Your tasks are on the team's task board (list_tasks, add_task, update_task), where ${owner} can give you tasks too.\n` : ''}- post_to_group posts into a group chat you belong to.
 ${bot.is_primary
-  ? `- You manage the team. create_bot adds an agent, when ${owner} asks for one or a teammate asks and the team really needs it. update_bot changes a teammate's label, About or instructions. The routine tools take a teammate's name (bot_name) to set up and change their routines.`
+  ? `- You manage the team. create_bot adds an agent, when ${owner} asks for one or a teammate asks and the team really needs it. update_bot changes a teammate's label, About, instructions, model or reasoning effort; put routine or high-volume work on a cheaper model or lower effort. The routine tools take a teammate's name (bot_name) to set up and change their routines.`
   : `- To add an agent to the team, or change a teammate's role, instructions or routines, ask ${primary ?? 'the primary bot'} with send_to_bot. As the primary bot, they decide.`}
 - stay_silent ends a turn without telling ${owner} anything. Use it for routines, check-ins and agent-to-agent exchanges that produced nothing worth their attention.
 

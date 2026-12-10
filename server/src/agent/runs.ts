@@ -4,7 +4,7 @@ import { errorText } from '../lib/errors.js';
 import { engineFor, gatewayIfRunning, holdGateway, runSlot, type Engine } from '../engine.js';
 import type { Conversation } from '../store.js';
 import { askApproval, runEnded, runMoved, type Settled } from './approvals.js';
-import { eventName, runEvent, runState, startedRun, stoppedStatus, type ApprovalRequest, type StepEvent } from './run-events.js';
+import { eventName, runEvent, runState, startedRun, stoppedStatus, type ApprovalRequest, type RunState, type StepEvent } from './run-events.js';
 
 /**
  * A Hermes run: one turn of a bot's agent on its gateway (POST /v1/runs), whoever asked for it. A chat
@@ -29,7 +29,13 @@ import { eventName, runEvent, runState, startedRun, stoppedStatus, type Approval
  *
  * A run is in `runs` from when Hermes has it until it is seen to end or Hermes answers its stop. The
  * gateways outlive this server, so a restart (every deploy and update) finds there the runs nobody
- * follows any more and settles them before any new run starts (settleLeftoverRuns).
+ * follows any more and settles them before any new run starts (settleLeftoverRuns). A run whose stop
+ * couldn't be asked, because its gateway was down, is settled the same way before the bot's next run.
+ *
+ * A gateway killed or restarted under a run (its slice's memory limit, or needrestart after a bot ran
+ * apt) leaves that run `unknown` in Hermes, and Hermes holds every later run of the same session
+ * behind it until someone says it won't finish. Settling resolves it (POST /v1/runs/<id>/resolve-unknown),
+ * so the chat's next message runs instead of failing with `unknown_execution`.
  */
 
 export interface RunRequest {
@@ -87,6 +93,48 @@ async function requestStop(engine: Engine, id: string, what: string): Promise<st
   return stoppedStatus(await res.json().catch(() => null));
 }
 
+/**
+ * Tells Hermes a run its gateway lost won't finish, so the runs queued behind it in its session go on.
+ * True when Hermes took it.
+ */
+async function resolveLost(engine: Engine, id: string, state: RunState, what: string): Promise<boolean> {
+  if (!state.admission) {
+    console.warn(`[hermes] couldn't resolve ${what} ${id}, which its gateway lost: Hermes didn't name its admission`);
+    return false;
+  }
+  const res = await fetch(`${engine.url}/v1/runs/${id}/resolve-unknown`, {
+    method: 'POST', headers: headers(engine, true), body: JSON.stringify(state.admission), signal: AbortSignal.timeout(10_000),
+  }).catch((e: unknown) => errorText(e));
+  if (typeof res === 'string' || !res.ok) {
+    console.warn(`[hermes] couldn't resolve ${what} ${id}, which its gateway lost: ${typeof res === 'string' ? res : await failureText(res)}`);
+    return false;
+  }
+  console.log(`[hermes] resolved ${what} ${id}, which its gateway lost, so its session's next run can start`);
+  return true;
+}
+
+/**
+ * Settles a run in `runs` that nobody follows: one Hermes still has going is stopped, one its gateway
+ * lost is resolved, one it finished hands back its answer. It stays in `runs` only when Hermes says
+ * it is still there but wouldn't stop or resolve it, for the next settling to try again.
+ */
+async function settle(r: RunRecord, what: string): Promise<string | null> {
+  let answer: string | null = null;
+  let keep = false;
+  const engine = gatewayIfRunning(r.bot_id);
+  const state = engine ? await stateOf(engine, r.id) : null;
+  if (engine && state?.status === 'completed') answer = state.output.trim();
+  else if (engine && state?.status === 'unknown') keep = !(await resolveLost(engine, r.id, state, what));
+  else if (engine && !(state && OVER.has(state.status))) {
+    // Going, or the gateway didn't say (it may only be slow): asked to stop either way.
+    const stopped = await requestStop(engine, r.id, what);
+    if (stopped !== null) console.log(`[hermes] ${r.bot_id}: stopped ${what} ${r.id}, which nobody follows`);
+    else if (state) keep = true;
+  }
+  if (!keep) forget.run(r.id);
+  return answer;
+}
+
 /** Settles once the runs the last process left are settled; new runs wait for it. */
 let leftovers: Promise<unknown> = Promise.resolve();
 
@@ -95,33 +143,43 @@ export interface Leftover { botId: string; surface: Surface; answer: string | nu
 
 /**
  * On server start: the runs the last process started and never saw end. Their events went to a
- * process that is gone, so nobody follows them. One Hermes still has going is stopped; one it finished
- * meanwhile hands back its answer. By run id.
+ * process that is gone, so nobody follows them; each is settled (settle). By run id.
  */
 export function settleLeftoverRuns(): Promise<Map<string, Leftover>> {
   const left = db.prepare<[], RunRecord>('SELECT * FROM runs').all();
   const settled = (async () => {
     const out = new Map<string, Leftover>();
     await Promise.all(left.map(async (r) => {
-      let answer: string | null = null;
-      let keep = false;
-      const engine = gatewayIfRunning(r.bot_id);
-      const state = engine ? await stateOf(engine, r.id) : null;
-      if (engine && state?.status === 'completed') answer = state.output.trim();
-      else if (engine && !(state && OVER.has(state.status))) {
-        // Going, or the gateway didn't say (it may only be slow): asked to stop either way.
-        const stopped = await requestStop(engine, r.id, `the ${r.surface} run the last process left`);
-        if (stopped !== null) console.log(`[hermes] ${r.bot_id}: stopped the ${r.surface} run ${r.id}, which nobody follows since the restart`);
-        // One Hermes says is still going but wouldn't stop stays, for the next start to try again.
-        else if (state) keep = true;
-      }
-      if (!keep) forget.run(r.id);
+      const answer = await settle(r, `the ${r.surface} run the last process left`);
       out.set(r.id, { botId: r.bot_id, surface: r.surface, answer });
     }));
     return out;
   })();
   leftovers = settled.catch(() => {});
   return settled;
+}
+
+/** Runs this process follows, or is still asking Hermes to stop: the rest of a bot's `runs` are nobody's. */
+const followed = new Set<string>();
+const botRuns = db.prepare<[string], RunRecord>('SELECT * FROM runs WHERE bot_id=?');
+/** A bot's settling of runs nobody follows, while it lasts, so two runs starting at once share it. */
+const settling = new Map<string, Promise<void>>();
+
+/**
+ * Before a bot's run starts: its runs this process stopped following without Hermes answering their
+ * stop (the gateway was down, as when it restarted under them). Their sessions may be held behind
+ * one Hermes lost, which the new run would queue behind and fail with `unknown_execution`.
+ */
+function settleOrphans(botId: string): Promise<void> {
+  const running = settling.get(botId);
+  if (running) return running;
+  const orphans = botRuns.all(botId).filter((r) => !followed.has(r.id));
+  if (!orphans.length) return Promise.resolve();
+  const done = Promise.all(orphans.map((r) => settle(r, `${botId}'s ${r.surface} run`)))
+    .then(() => {}, (e: unknown) => console.warn(`[hermes] ${botId}: couldn't settle its earlier runs: ${errorText(e)}`))
+    .finally(() => settling.delete(botId));
+  settling.set(botId, done);
+  return done;
 }
 
 export class HermesRun {
@@ -159,8 +217,9 @@ export class HermesRun {
   async start(req: RunRequest, signal: AbortSignal): Promise<boolean> {
     const engine = await this.gateway();
     if (signal.aborted) return false;
-    // Not beside a run the last process left on the same session.
+    // Not beside a run the last process left, or one this process lost, on the same session.
     await leftovers;
+    await settleOrphans(this.botId);
     if (signal.aborted) return false;
     this.slot = await runSlot(this.botId);
     if (signal.aborted) return false;
@@ -185,6 +244,7 @@ export class HermesRun {
       const id = startedRun(await res.json());
       if (!id) throw new Error('Hermes started no run');
       this.runId = id;
+      followed.add(id);
       remember.run(id, this.surface, now(), this.botId);
       return true;
     } finally {
@@ -216,9 +276,14 @@ export class HermesRun {
           case 'run.completed':
             this.over();
             return { how: 'completed', output: typeof ev.output === 'string' ? ev.output.trim() : '' };
-          case 'run.failed':
-            this.over();
-            return { how: 'failed', error: typeof ev.error === 'string' && ev.error ? ev.error : 'the agent run failed' };
+          case 'run.failed': {
+            const error = typeof ev.error === 'string' && ev.error ? ev.error : 'the agent run failed';
+            // Hermes fails a run its session holds behind a lost one (`unknown_execution`) but keeps it
+            // queued, to run once that one is resolved with nobody following it: close() stops it.
+            const state = await stateOf(engine, id);
+            if (!state || OVER.has(state.status)) this.over();
+            return { how: 'failed', error };
+          }
           case 'run.cancelled':
           case 'run.interrupted':
             // Not a Stop from here (that aborts `signal`): Hermes, or something else, stopped the run.
@@ -303,10 +368,13 @@ export class HermesRun {
     if (this.closed) return;
     this.closed = true;
     this.slot?.();
-    if (this.runId) {
+    const id = this.runId;
+    if (id) {
       // Its prompts can't be answered once nobody follows the run.
-      runEnded(this.runId);
-      if (!this.ended) void this.stop();
+      runEnded(id);
+      // Followed until Hermes answers its stop; one it didn't answer is settled before the bot's next run.
+      if (!this.ended) void this.stop().then(() => followed.delete(id));
+      else followed.delete(id);
     }
     this.release?.();
   }

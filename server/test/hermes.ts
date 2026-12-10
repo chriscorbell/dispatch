@@ -1,5 +1,5 @@
 // A stand-in for a bot's Hermes gateway: answers the run API (POST /v1/runs, its events, status,
-// approvals and stop) and GET /api/sessions/<id>. Each run plays the next script, written the way
+// approvals, stop and resolve-unknown) and GET /api/sessions/<id>. Each run plays the next script, written the way
 // Hermes sends its run events; a promise in a script holds the stream there until it settles. A script
 // with no end event ends its stream as a gateway that went away would.
 import { vi } from 'vitest';
@@ -51,7 +51,8 @@ export function fakeHermes(...scripts: Step[][]) {
   /** Prompts Hermes is still waiting on, by run. */
   const open = new Map<string, Set<string>>();
   const plays = new Map<string, Step[]>();
-  const states = new Map<string, { status: string; output?: string }>();
+  const states = new Map<string, { status: string; output?: string; admission_id?: string; execution_generation?: number }>();
+  const pinned = new Set<string>();
   const unanswered = new Set<string>();
   const unstoppable = new Set<string>();
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -84,7 +85,7 @@ export function fakeHermes(...scripts: Step[][]) {
             if (step instanceof Promise) await step;
             else {
               if (step.event === 'approval.request') open.get(runId)?.add(String(step.prompt_id));
-              if (step.event.startsWith('run.')) states.set(runId, { status: step.event.slice(4), output: typeof step.output === 'string' ? step.output : '' });
+              if (step.event.startsWith('run.') && !pinned.has(runId)) states.set(runId, { status: step.event.slice(4), output: typeof step.output === 'string' ? step.output : '' });
               c.enqueue(enc.encode(frame(step)));
             }
           }
@@ -105,8 +106,18 @@ export function fakeHermes(...scripts: Step[][]) {
       if (!open.get(m[1])?.delete(body.request_id)) return json({ error: { message: 'approval_not_pending' } }, 409);
       return json({ run_id: m[1], status: 'resolved', prompt_id: body.request_id });
     }
+    if (method === 'POST' && (m = path.match(/^\/v1\/runs\/([^/]+)\/resolve-unknown$/))) {
+      // Hermes takes exactly the admission and generation GET /v1/runs/<id> named, of an unknown run.
+      const state = states.get(m[1]);
+      if (state?.status !== 'unknown' || body?.admission_id !== state.admission_id || body?.execution_generation !== state.execution_generation ||
+        Object.keys(body ?? {}).length !== 2) return json({ error: { message: 'stale_generation' } }, 409);
+      states.set(m[1], { status: 'cancelled' });
+      return json({ run_id: m[1], status: 'terminal', outcome: 'interrupted' });
+    }
     if (method === 'POST' && (m = path.match(/^\/v1\/runs\/([^/]+)\/stop$/))) {
       if (unstoppable.has(m[1])) return json({ error: { message: 'internal error' } }, 500);
+      // A run its gateway lost can't be stopped, only resolved.
+      if (states.get(m[1])?.status === 'unknown') return json({ error: { message: 'unknown_execution' } }, 409);
       open.get(m[1])?.clear();
       return json({ run_id: m[1], status: 'stopping' });
     }
@@ -125,6 +136,8 @@ export function fakeHermes(...scripts: Step[][]) {
     unanswered,
     /** Runs Hermes refuses to stop. */
     unstoppable,
+    /** Runs whose state stays what the test set in `states`, whatever their script sends. */
+    pinned,
     /** Hermes stops waiting for a prompt (its timeout), as if nobody answered. */
     expire: (promptId: string) => { for (const s of open.values()) s.delete(promptId); },
   });

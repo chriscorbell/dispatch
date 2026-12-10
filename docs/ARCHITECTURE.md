@@ -268,6 +268,7 @@ A turn is a Hermes run (`POST /v1/runs`, then `GET /v1/runs/<id>/events`) on the
 
 - A run Hermes cancels or interrupts on its own is a failure, not an answer.
 - So is one whose events stop with no end event (what a gateway killed for running out of memory leaves), unless Hermes' record of the run (`GET /v1/runs/<id>`) says it completed; a run still going then is stopped.
+- A gateway killed or restarted under a run leaves the run `unknown` in Hermes, which holds every later run of its session behind it (they fail with `unknown_execution`). Before a bot's next run, `agent/runs.ts` settles its runs nobody follows any more, and resolves an unknown one (`POST /v1/runs/<id>/resolve-unknown`), so the chat goes on. A run Hermes fails but keeps queued behind one is stopped, so it never runs with nobody following it.
 - Ubuntu's needrestart, which runs after every apt install, would restart the services using a library the install replaced: a bot installing something with apt would restart its own gateway mid-turn. `provision.sh` tells it to leave every `dispatch*` unit alone (`/etc/needrestart/conf.d/dispatch.conf`).
 
 A run's events carry text deltas, commentary, tool starts and ends with an error flag, reasoning, approval prompts and the final answer. Unlike the Responses stream used before, they carry no tool arguments or full results, so a tool row has a status but rarely a reason, and an app tool's arguments come from its MCP call.

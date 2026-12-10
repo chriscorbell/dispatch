@@ -78,9 +78,25 @@ export function stoppedStatus(body: unknown): string {
   return Stopped.safeParse(body).data?.status ?? '';
 }
 
-const State = z.object({ status: z.string(), output: z.unknown().optional(), error: z.unknown().optional() });
-export interface RunState { status: string; output: string; error: string }
-/** Where GET /v1/runs/<id> says the run is (queued, running, completed, failed, …), with its answer or error; null when the answer can't be read. */
+const State = z.object({
+  status: z.string(),
+  output: z.unknown().optional(),
+  error: z.unknown().optional(),
+  admission_id: z.string().nullish(),
+  execution_generation: z.number().int().nullish(),
+});
+export interface RunState {
+  status: string;
+  output: string;
+  error: string;
+  /** What resolving an `unknown` run names it by (POST /v1/runs/<id>/resolve-unknown); null when Hermes didn't say. */
+  admission: { admission_id: string; execution_generation: number } | null;
+}
+/**
+ * Where GET /v1/runs/<id> says the run is (queued, running, completed, failed, unknown, …), with its
+ * answer or error; null when the answer can't be read. `unknown` is a run its gateway lost (killed or
+ * restarted under it), which holds every later run of its session until it is resolved.
+ */
 export function runState(body: unknown): RunState | null {
   const s = State.safeParse(body);
   if (!s.success) {
@@ -88,7 +104,13 @@ export function runState(body: unknown): RunState | null {
     return null;
   }
   const text = (v: unknown) => (typeof v === 'string' ? v : '');
-  return { status: s.data.status, output: text(s.data.output), error: text(s.data.error) };
+  const { admission_id, execution_generation } = s.data;
+  return {
+    status: s.data.status,
+    output: text(s.data.output),
+    error: text(s.data.error),
+    admission: admission_id && typeof execution_generation === 'number' ? { admission_id, execution_generation } : null,
+  };
 }
 
 const Status = z.object({ pending_controls: z.array(z.object({ prompt_id: z.string().nullish() })).nullish() });

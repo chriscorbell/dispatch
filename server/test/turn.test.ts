@@ -233,6 +233,42 @@ describe('endings', () => {
     await vi.waitFor(() => expect(hermes.calls).toContainEqual({ method: 'POST', path: '/v1/runs/run_1/stop', body: {} }));
   });
 
+  test('a run its gateway lost is resolved before the next message, which then runs', async () => {
+    // A gateway restarted under the run (needrestart after the bot ran apt): its stream breaks, and
+    // the stop can't be asked while it is down. Back up, Hermes holds the session behind the lost run.
+    const bot = seedBot(userId);
+    const hermes = fakeHermes([ev.toolCall('terminal', 'c1')], [ev.completed('Back again.')]);
+    hermes.unanswered.add('run_1');
+    hermes.unstoppable.add('run_1');
+    loop.enqueue(bot.id, { type: 'user', text: 'install it' });
+    await loop.whenIdle(bot.id);
+    expect(rows(bot.id).at(-1)?.body).toMatchObject({ type: 'notice', tone: 'error', text: expect.stringContaining('stopped answering') });
+    await vi.waitFor(() => expect(hermes.calls.some((c) => c.path === '/v1/runs/run_1/stop')).toBe(true));
+    await new Promise((r) => setTimeout(r, 10));
+
+    hermes.unanswered.delete('run_1');
+    hermes.unstoppable.delete('run_1');
+    hermes.states.set('run_1', { status: 'unknown', admission_id: 'adm_1', execution_generation: 3 });
+    loop.enqueue(bot.id, { type: 'user', text: 'Try again.' });
+    await loop.whenIdle(bot.id);
+    expect(rows(bot.id).at(-1)?.body).toEqual({ type: 'message', role: 'assistant', text: 'Back again.', streaming: false });
+    const resolved = hermes.calls.findIndex((c) => c.path === '/v1/runs/run_1/resolve-unknown');
+    expect(hermes.calls[resolved]?.body).toEqual({ admission_id: 'adm_1', execution_generation: 3 });
+    expect(resolved).toBeLessThan(hermes.calls.findLastIndex((c) => c.method === 'POST' && c.path === '/v1/runs'));
+    expect(db.prepare('SELECT COUNT(*) n FROM runs WHERE bot_id=?').get(bot.id)).toEqual({ n: 0 });
+  });
+
+  test('a run Hermes failed but keeps queued (its session held behind a lost run) is stopped, so it never runs unfollowed', async () => {
+    const bot = seedBot(userId);
+    const hermes = fakeHermes([ev.failed('unknown_execution')]);
+    hermes.pinned.add('run_1');
+    hermes.states.set('run_1', { status: 'queued' });
+    loop.enqueue(bot.id, { type: 'user', text: 'Try again.' });
+    await loop.whenIdle(bot.id);
+    expect(rows(bot.id).at(-1)?.body).toEqual({ type: 'notice', text: 'Something went wrong: unknown_execution', tone: 'error' });
+    await vi.waitFor(() => expect(hermes.calls).toContainEqual({ method: 'POST', path: '/v1/runs/run_1/stop', body: {} }));
+  });
+
   test('a stream that breaks after the run finished still shows its whole answer', async () => {
     const bot = seedBot(userId);
     const hermes = fakeHermes([ev.text('The answer is'), ev.toolCall('todo', 'c1')]);
@@ -631,6 +667,16 @@ describe('after a restart', () => {
     expect(hermes.calls.some((c) => c.path === '/v1/runs/run_stuck/stop')).toBe(true);
     expect(db.prepare<[string], { id: string }>('SELECT id FROM runs WHERE bot_id=?').all(bot.id)).toEqual([{ id: 'run_stuck' }]);
     db.prepare('DELETE FROM runs WHERE id=?').run('run_stuck'); // so the next start in this file doesn't find it
+  });
+
+  test('a run the last process left that its gateway lost is resolved, not stopped', async () => {
+    const bot = leftMidTurn('run_lost');
+    const hermes = fakeHermes();
+    hermes.states.set('run_lost', { status: 'unknown', admission_id: 'adm_9', execution_generation: 2 });
+    await loop.resumeTurns();
+    expect(hermes.calls).toContainEqual({ method: 'POST', path: '/v1/runs/run_lost/resolve-unknown', body: { admission_id: 'adm_9', execution_generation: 2 } });
+    expect(hermes.calls.some((c) => c.path.endsWith('/stop'))).toBe(false);
+    expect(left(bot.id)).toEqual([{ n: 0 }, { n: 0 }]);
   });
 
   test('a run that finished while the server was down shows its answer', async () => {

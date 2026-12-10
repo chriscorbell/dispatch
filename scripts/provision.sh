@@ -206,6 +206,18 @@ APT::Periodic::Unattended-Upgrade "1";
 Unattended-Upgrade::Origins-Pattern { "origin=Google LLC,label=Google,archive=stable"; };
 EOF
 
+# needrestart, which Ubuntu runs after every apt install or upgrade, restarts the services that use a
+# library the install replaced. The bots install things with apt themselves, and a restarted gateway
+# kills the turn that ran apt, along with every other bot's turn it took down too; a restarted screen
+# or server breaks things the same way. So it leaves Dispatch's units alone: they pick up new libraries
+# when Dispatch restarts them (a deploy, an update, new provider settings, Chrome's own updates).
+install -d -m 0755 /etc/needrestart/conf.d
+cat > /etc/needrestart/conf.d/dispatch.conf <<'EOF'
+# Written by Dispatch (scripts/provision.sh): never restart Dispatch's units after an apt install,
+# which would kill the bots' running turns. Dispatch restarts them itself.
+$nrconf{override_rc}{qr(^dispatch)} = 0;
+EOF
+
 # Tailscale Serve gives the app an HTTPS address on the tailnet, on the same port at both ends, only
 # when /etc/dispatch/env asks with TAILSCALE_SERVE=1 (a machine scripts/deploy.sh looks after, from
 # .env.prod). The installer asks its own question and serves the app on 443 itself

@@ -98,6 +98,8 @@ remove_files() {
   rm -f /etc/opt/chrome/policies/managed/dispatch.json /etc/chromium/policies/managed/dispatch.json
   # Daily updates that take Chrome's too (scripts/provision.sh). The distribution's own stay as they were.
   rm -f /etc/apt/apt.conf.d/52dispatch-upgrades
+  # The rule that kept needrestart from restarting Dispatch's units (scripts/provision.sh).
+  rm -f /etc/needrestart/conf.d/dispatch.conf
   # The light theme the screens set for the bots' account's GTK apps, put back as it was.
   if [ -e "$gtk.before-dispatch" ]; then mv -f "$gtk.before-dispatch" "$gtk"; else rm -f "$gtk"; fi
   rmdir "$(dirname "$gtk")" /root/.local/bin 2>/dev/null || true

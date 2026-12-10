@@ -45,7 +45,7 @@ Every bot runs as one ordinary account: the one you ran the installer from, whic
 | `~/dispatch/files/<botId>` | Each bot's Library, also the folder it works in |
 | `~/dispatch/profiles/<botId>` | Each bot's Chrome profile |
 
-The account may run anything as root without a password (`/etc/sudoers.d/dispatch`), so a bot can install what it needs. The server itself runs as root, and only root can read its data in `/var/lib/dispatch` (the database, the secret that signs the bots' tokens, the setup code). To look at a bot's files as the bots see them, use that account: `sudo -iu <account>`.
+The account may run anything as root without a password (`/etc/sudoers.d/dispatch`), so a bot can install what it needs. Installing with apt doesn't restart Dispatch's own services (`/etc/needrestart/conf.d/dispatch.conf`), so a bot's install can't cut off its own turn or anyone else's. The server itself runs as root, and only root can read its data in `/var/lib/dispatch` (the database, the secret that signs the bots' tokens, the setup code). To look at a bot's files as the bots see them, use that account: `sudo -iu <account>`.
 
 ### Logs and units
 

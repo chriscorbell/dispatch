@@ -1,13 +1,13 @@
 # The service's direct dependencies, which requirements.txt locks with hashes (README.md: Dependencies).
 # sherpa-onnx comes from the wheel the Dockerfile builds.
-fastapi==0.164.0
-uvicorn==0.54.0
+fastapi==0.166.0
+uvicorn==0.56.0
 websockets==17.4
 httptools==0.9.0
-uvloop==0.23.0
+uvloop==0.24.0
 python-multipart==0.0.34
 numpy==2.5.5
-soxr==1.1.0
+soxr==1.2.0
 av==19.0.2
 onnxruntime==1.28.0  # 1.29 and later upload telemetry to Microsoft from Linux by default
-ptts==0.7.1
+ptts==0.8.2

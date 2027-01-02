@@ -6,7 +6,7 @@
 # (scripts/install.sh, scripts/deploy.sh).
 
 # ---------------------------------------------------------------- the computer
-FROM ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db AS computer
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS computer
 # The account the bots run as (server/src/account.ts), as the account that runs the installer is on a
 # machine: an ordinary one, which provision.sh (scripts/install-units.sh) lets sudo. The entrypoint
 # passes DISPATCH_USER on to the server.
